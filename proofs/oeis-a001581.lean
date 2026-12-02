@@ -2,21 +2,13 @@ import OMAStatements.S_oeis_a001581
 
 open OMA.S_oeis_a001581 PowerSeries
 
-private theorem length_mono : Monotone (fun m => (losingUpTo m).length) := by
-  apply monotone_nat_of_le_succ
-  intro m
-  simp only [losingUpTo]
-  split <;> simp
-
 private theorem position {i x : ℕ}
     (at_bound : i + 2 ≤ (losingUpTo x).length)
-    (before : (losingUpTo (x - 1)).length < i + 2) : a i = x := by
-  change sInf {m : ℕ | i + 2 ≤ (losingUpTo m).length} = x
-  refine le_antisymm (Nat.sInf_le at_bound) ?_
+    (before : ∀ m < x, (losingUpTo m).length < i + 2) : a i = x := by
   have actual := Nat.sInf_mem (s := {m : ℕ | i + 2 ≤ (losingUpTo m).length}) ⟨x, at_bound⟩
+  refine le_antisymm (Nat.sInf_le at_bound) ?_
   by_contra! smaller
-  exact (not_lt_of_ge (actual.trans (length_mono (by omega)))) before
-
+  exact (not_lt_of_ge actual) (before _ smaller)
 /-! Taking coefficient 27 of the cross-multiplied identity reads only four
 coefficients of the Fibonacci Nim series. -/
 set_option maxRecDepth 10000 in
