@@ -1,257 +1,203 @@
 import OMAStatements.S_mo_470988
-import Mathlib
 
-namespace MO470988
-open OMA.S_mo_470988
-open scoped BigOperators Matrix ENNReal
-open Set Filter
+namespace RadialLowerBound
+open Finset Polynomial
 
-private abbrev Series := FormalMultilinearSeries ℝ Plane ℝ
+/-- A bound on the sampled polynomial controls each coefficient, with a constant
+depending only on the nodes and the coefficient index. -/
+theorem coefficient_bound {ι : Type*} [DecidableEq ι] (s : Finset ι)
+    (v : ι → ℝ) (hv : Set.InjOn v (s : Set ι)) (P : ℝ[X])
+    (hdeg : P.degree < s.card) (k : ℕ) (B : ℝ)
+    (hB : ∀ i ∈ s, |P.eval (v i)| ≤ B) :
+    |P.coeff k| ≤ (∑ i ∈ s, |(Lagrange.basis s v i).coeff k|) * B := by
+  have he := congrArg (fun Q : ℝ[X] => Q.coeff k) (Lagrange.eq_interpolate hv hdeg)
+  simp only [Lagrange.interpolate_apply, finsetSum_coeff, coeff_C_mul] at he
+  rw [he, Finset.sum_mul]
+  refine (Finset.abs_sum_le_sum_abs _ _).trans (Finset.sum_le_sum ?_)
+  intro i hi
+  rw [abs_mul, mul_comm]
+  exact mul_le_mul_of_nonneg_left (hB i hi) (abs_nonneg _)
 
-private theorem sample_coefficients (N : ℕ) :
-    ∃ t : Fin (N+1) → ℝ, (∀ i, t i ∈ Icc 0 1) ∧
-      ∃ L : ℝ, 0 < L ∧ ∀ (a : Fin (N+1) → ℝ) B,
-      0 ≤ B → (∀ i, |∑ j, a j * t i ^ (j : ℕ)| ≤ B) → ‖a‖ ≤ L * B := by
+/-- Absorb a uniform Taylor error into the lower bound. -/
+theorem absorb_remainder {r m K L F : ℝ} {N : ℕ} (hr : 0 ≤ r) (hK : 0 < K)
+    (hsmall : K * L * r ≤ m / 2)
+    (h : m * r ^ N ≤ K * (F + L * r ^ (N + 1))) :
+    (m / (2 * K)) * r ^ N ≤ F := by
+  have h' := mul_le_mul_of_nonneg_right hsmall (pow_nonneg hr N)
+  rw [pow_succ] at h
+  have hKF : m * r ^ N / 2 ≤ K * F := by linarith [h, h']
+  rw [div_mul_eq_mul_div, div_le_iff₀ (by linarith : 0 < 2 * K)]
+  linarith
+
+end RadialLowerBound
+
+namespace RadialProof
+open Finset Polynomial Filter Metric
+open scoped Topology
+abbrev E := EuclideanSpace ℝ (Fin 2)
+abbrev Series := FormalMultilinearSeries ℝ E ℝ
+private def jet (p : Series) (k : ℕ) (u : E) := p k (fun _ => u)
+
+private lemma jet_cont (p : Series) (k : ℕ) : Continuous (jet p k) :=
+  (p k).cont.comp (continuous_pi fun _ => continuous_id)
+
+private lemma jet_scale (p : Series) (k : ℕ) (t : ℝ) (u : E) :
+    jet p k (t • u) = t^k * jet p k u := by
+  simpa [jet, smul_eq_mul] using (p k).map_smul_univ (fun _ => t) (fun _ => u)
+
+/-- Analyticity and strict radial growth exclude flat rays. Compactness bounds their orders. -/
+private lemma finite_order {δ : ℝ} {f : E → ℝ} {p : Series} (hδ : 0 < δ)
+    (hf : HasFPowerSeriesAt f p 0) (hz : f 0 = 0)
+    (hm : ∀ v : E, ‖v‖ = 1 → StrictMonoOn (fun r : ℝ => f (r • v)) (Set.Icc 0 δ)) :
+    ∃ N : ℕ, 0 < N ∧ ∀ u : E, ‖u‖ = 1 → ∃ k ≤ N, jet p k u ≠ 0 := by
   classical
-  let t : Fin (N+1) → ℝ := fun i => (i : ℕ) / (N+1 : ℝ)
-  have hden : (0 : ℝ) < N+1 := by positivity
-  have ht : ∀ i, t i ∈ Icc 0 1 := by
-    intro i
-    constructor
-    · positivity
-    · exact (div_le_one hden).2 (by exact_mod_cast i.isLt.le)
-  have hinj : Function.Injective t := by
-    intro i j hij
-    apply Fin.ext
-    have hh : ((i : ℕ) : ℝ) = ((j : ℕ) : ℝ) := by
-      exact (div_left_inj' hden.ne').mp hij
-    exact_mod_cast hh
-  let M := Matrix.vandermonde t
-  have hm : IsUnit M.det := isUnit_iff_ne_zero.mpr (Matrix.det_vandermonde_ne_zero_iff.mpr hinj)
-  let L : ℝ := 1 + ∑ i, ∑ j, |M⁻¹ i j|
-  have hL : 0 < L := by unfold L; positivity
-  refine ⟨t, ht, L, hL, fun a B hB hsample => ?_⟩
-  have hm' : M⁻¹ *ᵥ (M *ᵥ a) = a := by
-    rw [Matrix.mulVec_mulVec, Matrix.nonsing_inv_mul M hm, Matrix.one_mulVec]
-  have hs (i : Fin (N+1)) : |(M *ᵥ a) i| ≤ B := by
-    simpa [M, Matrix.mulVec, dotProduct, Matrix.vandermonde_apply, mul_comm] using hsample i
-  apply (pi_norm_le_iff_of_nonneg (mul_nonneg hL.le hB)).2
-  intro i
-  rw [Real.norm_eq_abs, ← hm']
-  change |∑ j, M⁻¹ i j * (M *ᵥ a) j| ≤ _
+  have someOrder (u : E) (hu : ‖u‖ = 1) : ∃ k, jet p k u ≠ 0 := by
+    by_contra! hall
+    obtain ⟨ε, hε, hball⟩ := Metric.eventually_nhds_iff.mp hf.eventually_hasSum
+    let t := min δ ε / 2
+    have ht : 0 < t := by dsimp [t]; positivity
+    have htd : t ≤ δ := by dsimp [t]; linarith [min_le_left δ ε]
+    have hte : t < ε := by dsimp [t]; linarith [min_le_right δ ε]
+    have hs := hball (y := t • u) (by simpa [dist_zero_right, norm_smul, hu, abs_of_pos ht] using hte)
+    have zeroTerm (k : ℕ) : p k (fun _ => t • u) = 0 := by
+      change jet p k (t • u) = 0
+      rw [jet_scale, hall, mul_zero]
+    simp only [zeroTerm, zero_add] at hs
+    have htzero : f (t • u) = 0 := hs.unique hasSum_zero
+    have hpos := hm u hu (show (0:ℝ) ∈ Set.Icc 0 δ from ⟨le_rfl,hδ.le⟩) ⟨ht.le,htd⟩ ht
+    simp [hz, htzero] at hpos
+  let U (k : ℕ) : Set E := {v | jet p k v ≠ 0}
+  obtain ⟨indices, hcover⟩ := (isCompact_sphere (0 : E) 1).elim_finite_subcover U
+    (fun k => isOpen_ne_fun (jet_cont p k) continuous_const) (by
+      intro u hu
+      obtain ⟨k,hk⟩ := someOrder u (by simpa [Metric.mem_sphere] using hu)
+      exact Set.mem_iUnion.mpr ⟨k,hk⟩)
+  refine ⟨indices.sup id + 1, by omega, ?_⟩
+  intro u hu
+  obtain ⟨k,hk⟩ := Set.mem_iUnion.mp (hcover (by simpa [Metric.mem_sphere] using hu))
+  obtain ⟨hki,hku⟩ := Set.mem_iUnion.mp hk
+  exact ⟨k,(Finset.le_sup (f := id) hki).trans (Nat.le_succ _),hku⟩
+
+/-- The sum of the absolute Taylor coefficients has a uniform positive lower bound. -/
+private lemma jet_gap (p : Series) (N : ℕ)
+    (orders : ∀ u : E, ‖u‖ = 1 → ∃ k ≤ N, jet p k u ≠ 0) :
+    ∃ m : ℝ, 0 < m ∧ ∀ u : E, ‖u‖ = 1 → m ≤ ∑ k ∈ range (N+1), |jet p k u| := by
+  classical
+  let A (u : E) := ∑ k ∈ range (N+1), |jet p k u|
+  have hc : Continuous A := continuous_finsetSum _ fun k _ => (jet_cont p k).abs
+  by_cases hne : (Metric.sphere (0:E) 1).Nonempty
+  · obtain ⟨u, hu, hmin⟩ := (isCompact_sphere (0:E) 1).exists_isMinOn hne hc.continuousOn
+    obtain ⟨k,hk,hj⟩ := orders u (by simpa [Metric.mem_sphere] using hu)
+    refine ⟨A u, ?_, fun v hv => hmin (by simpa [Metric.mem_sphere] using hv)⟩
+    exact (abs_pos.mpr hj).trans_le (single_le_sum (f := fun j => |jet p j u|)
+      (fun j _ => abs_nonneg _) (mem_range.mpr (by omega : k < N+1)))
+  · exact ⟨1,one_pos,fun u hu => (hne ⟨u,by simpa [Metric.mem_sphere] using hu⟩).elim⟩
+
+/-- Sample the rescaled polynomial at N + 1 fixed nodes and sum the coefficient bounds. -/
+private lemma sample_estimate (N : ℕ) : ∃ K : ℝ, 0 < K ∧
+    ∀ (a : ℕ → ℝ) (B r : ℝ), 0 ≤ r → r ≤ 1 →
+    (∀ t : ℝ, t ∈ Set.Icc 0 1 → |∑ k ∈ range (N+1), a k * (t*r)^k| ≤ B) →
+    (∑ k ∈ range (N+1), |a k|) * r^N ≤ K * B := by
+  classical
+  let s := range (N+1)
+  let v (i : ℕ) : ℝ := i / ((N:ℝ)+1)
+  have den : 0 < (N:ℝ)+1 := by positivity
+  have hv : Set.InjOn v (s : Set ℕ) := by
+    intro i _ j _ hij
+    dsimp [v] at hij
+    exact_mod_cast (div_left_inj' den.ne').mp hij
+  let W (k : ℕ) := ∑ i ∈ s, |(Lagrange.basis s v i).coeff k|
+  refine ⟨1 + ∑ k ∈ s, W k, by dsimp [W]; positivity, ?_⟩
+  intro a B r hr hr1 sample
+  have hB : 0 ≤ B := (abs_nonneg _).trans (sample 0 ⟨le_rfl,zero_le_one⟩)
+  let P : ℝ[X] := ∑ k ∈ s, monomial k (a k * r^k)
+  have hdeg : P.degree < s.card := by
+    apply lt_of_le_of_lt degree_le_natDegree
+    apply WithBot.coe_lt_coe.mpr
+    rw [show s.card = N+1 by simp [s]]
+    apply Nat.lt_succ_of_le
+    exact natDegree_sum_le_of_forall_le _ _ fun k hk =>
+      (natDegree_monomial_le (a k * r^k)).trans (Nat.le_of_lt_succ (mem_range.mp hk))
+  have bounds (i : ℕ) (hi : i ∈ s) : |P.eval (v i)| ≤ B := by
+    have hi' : (i : ℝ) ≤ N := by exact_mod_cast Nat.le_of_lt_succ (mem_range.mp hi)
+    have h := sample (v i) ⟨by dsimp [v]; positivity, (div_le_one den).mpr (by linarith)⟩
+    simpa [P,s,eval_finsetSum,eval_monomial,mul_pow,mul_comm,mul_left_comm,mul_assoc] using h
   calc
-    |∑ j, M⁻¹ i j * (M *ᵥ a) j| ≤ ∑ j, |M⁻¹ i j * (M *ᵥ a) j| :=
-      Finset.abs_sum_le_sum_abs _ _
-    _ ≤ ∑ j, |M⁻¹ i j| * B := by
-      apply Finset.sum_le_sum
-      intro j _
-      rw [abs_mul]
-      exact mul_le_mul_of_nonneg_left (hs j) (abs_nonneg _)
-    _ = (∑ j, |M⁻¹ i j|) * B := by rw [Finset.sum_mul]
-    _ ≤ L * B := by
-      apply mul_le_mul_of_nonneg_right _ hB
-      have h := Finset.single_le_sum
-        (f := fun i => ∑ j, |M⁻¹ i j|) (fun z _ => by positivity) (Finset.mem_univ i)
-      dsimp [L]
-      linarith
+    _ = ∑ k ∈ s, |a k| * r^N := by rw [sum_mul]
+    _ ≤ ∑ k ∈ s, W k * B := by
+      apply sum_le_sum
+      intro k hk
+      have h := RadialLowerBound.coefficient_bound s v hv P hdeg k B bounds
+      have hc : P.coeff k = a k * r^k := by simp [P,finsetSum_coeff,coeff_monomial,hk]
+      rw [hc,abs_mul,abs_of_nonneg (pow_nonneg hr _)] at h
+      exact (mul_le_mul_of_nonneg_left (pow_le_pow_of_le_one hr hr1
+        (Nat.le_of_lt_succ (mem_range.mp hk))) (abs_nonneg _)).trans h
+    _ ≤ _ := by rw [← sum_mul,add_mul,one_mul]; linarith
 
-private theorem taylor_smul (p : Series) (v : Plane) (s : ℝ) (n : ℕ) :
-    p n (fun _ => s • v) = s^n * p n (fun _ => v) := by
-  rw [(p n).map_smul_univ (fun _ => s) (fun _ => v)]
-  simp
-
-private theorem radial_dirs (δ : ℝ) (f : Plane → ℝ) (hδ : 0 < δ) (hf0 : f 0 = 0)
-    (hmono : ∀ v : Plane, ‖v‖ = 1 → StrictMonoOn (fun r : ℝ => f (r • v)) (Icc 0 δ))
-    (p : Series) (hp : HasFPowerSeriesAt f p 0) :
-    ∃ N : ℕ, 0 < N ∧ ∀ v : Plane, ‖v‖ = 1 → ∃ n ≤ N, p n (fun _ => v) ≠ 0 := by
-  classical
-  obtain ⟨R, hR⟩ := hp
-  obtain ⟨R', hR'pos, hR'⟩ := ENNReal.lt_iff_exists_nnreal_btwn.1 hR.r_pos
-  let r := min (δ / 2) ((R' : ℝ) / 2)
-  have hr : 0 < r := by
-    apply lt_min (by positivity)
-    exact half_pos (by exact_mod_cast hR'pos)
-  have hrδ : r ≤ δ := (min_le_left _ _).trans (by linarith)
-  have hrad (v : Plane) (hv : ‖v‖ = 1) : ∃ n, p n (fun _ => v) ≠ 0 := by
-    by_contra! hn
-    have hb : r • v ∈ Metric.eball (0 : Plane) R := by
-      apply Metric.eball_subset_eball hR'.le
-      rw [Metric.eball_coe, Metric.mem_ball, dist_zero_right, norm_smul, Real.norm_eq_abs,
-        abs_of_pos hr, hv, mul_one]
-      exact (min_le_right _ _).trans_lt (by
-        have : (0 : ℝ) < R' := by exact_mod_cast hR'pos
-        linarith)
-    have hsum := hR.hasSum hb
-    simp_rw [zero_add, taylor_smul, hn, mul_zero] at hsum
-    have hz : f (r • v) = 0 := hsum.unique hasSum_zero
-    have hp' := hmono v hv (show (0 : ℝ) ∈ Icc 0 δ from ⟨le_rfl, hδ.le⟩)
-      (show r ∈ Icc 0 δ from ⟨hr.le, hrδ⟩) hr
-    simp only [zero_smul, hf0] at hp'
-    exact hp'.ne' hz
-  let U (n : ℕ) : Set Plane := {v | p n (fun _ => v) ≠ 0}
-  have hU (n : ℕ) : IsOpen (U n) := by
-    have hcont : Continuous (fun v : Plane => p n (fun _ => v)) :=
-      (p n).coe_continuous.comp (continuous_pi fun _ => continuous_id)
-    exact isOpen_ne_fun hcont continuous_const
-  have hcover : Metric.sphere (0 : Plane) 1 ⊆ ⋃ n, U n := by
-    intro v hv
-    rw [Metric.mem_sphere, dist_zero_right] at hv
-    exact mem_iUnion.mpr (hrad v hv)
-  obtain ⟨ns, hns⟩ := (isCompact_sphere (0 : Plane) 1).elim_finite_subcover U hU hcover
-  let N := ns.sup id + 1
-  refine ⟨N, by dsimp [N]; omega, fun v hv => ?_⟩
-  have h := hns (by simpa [Metric.mem_sphere] using hv : v ∈ Metric.sphere (0 : Plane) 1)
-  simp only [mem_iUnion] at h
-  obtain ⟨n, hn, hnv⟩ := h
-  exact ⟨n, (Finset.le_sup (f := id) hn).trans (Nat.le_succ _), hnv⟩
-
-private theorem coefficient_min (p : Series) (N : ℕ)
-    (hfirst : ∀ v : Plane, ‖v‖ = 1 → ∃ n ≤ N, p n (fun _ => v) ≠ 0) :
-    ∃ η : ℝ, 0 < η ∧ ∀ v : Plane, ‖v‖ = 1 →
-      η ≤ ‖(fun j : Fin (N+1) => p j.val (fun _ => v))‖ := by
-  let A (v : Plane) (j : Fin (N+1)) : ℝ := p j.val (fun _ => v)
-  have hcont : Continuous (fun v => ‖A v‖) := by
-    apply Continuous.norm
-    exact continuous_pi fun j => (p j.val).coe_continuous.comp (continuous_pi fun _ => continuous_id)
-  have hne : (Metric.sphere (0 : Plane) 1).Nonempty := by
-    refine ⟨EuclideanSpace.single 0 1, ?_⟩
-    simp
-  obtain ⟨v, hv, hmin⟩ :=
-    (isCompact_sphere (0 : Plane) 1).exists_isMinOn hne hcont.continuousOn
-  rw [Metric.mem_sphere, dist_zero_right] at hv
-  obtain ⟨n, hn, hnn⟩ := hfirst v hv
-  let j : Fin (N+1) := ⟨n, by omega⟩
-  have hj : 0 < ‖A v j‖ := norm_pos_iff.mpr hnn
-  exact ⟨‖A v‖, hj.trans_le (norm_le_pi_norm (A v) j),
-    fun w hw => hmin (by simpa [Metric.mem_sphere] using hw)⟩
-
-private theorem uniform_bound (δ : ℝ) (f : Plane → ℝ) (hδ : 0 < δ) (hδ1 : δ < 1)
-    (hf0 : f 0 = 0)
-    (hmono : ∀ v : Plane, ‖v‖ = 1 → StrictMonoOn (fun r : ℝ => f (r • v)) (Icc 0 δ))
-    (p : Series) (N : ℕ) (hp : HasFPowerSeriesAt f p 0) (hN : 0 < N)
-    (hfirst : ∀ v : Plane, ‖v‖ = 1 → ∃ n ≤ N, p n (fun _ => v) ≠ 0) :
-    ∃ c : ℝ, 0 < c ∧ ∀ x : Plane, ‖x‖ ≤ δ → c * ‖x‖ ^ N ≤ f x := by
-  obtain ⟨η, hη, hmin⟩ := coefficient_min p N hfirst
-  obtain ⟨t, ht, L, hL, hrecover⟩ := sample_coefficients N
-  obtain ⟨C₀, hC₀⟩ := Asymptotics.isBigO_iff.mp (hp.isBigO_sub_partialSum_pow (N+1))
-  obtain ⟨ε, hε, hrem⟩ := Metric.mem_nhds_iff.mp hC₀
-  let C := max C₀ 1
-  have hC : 0 < C := lt_of_lt_of_le zero_lt_one (le_max_right _ _)
-  have herror (x : Plane) (hx : ‖x‖ < ε) :
-      |f x - p.partialSum (N+1) x| ≤ C * ‖x‖^(N+1) := by
-    have hh := hrem (show x ∈ Metric.ball (0 : Plane) ε by simpa using hx)
-    change ‖f (0+x) - p.partialSum (N+1) x‖ ≤ C₀ * ‖‖x‖^(N+1)‖ at hh
-    rw [zero_add, Real.norm_eq_abs, Real.norm_of_nonneg (by positivity : 0 ≤ ‖x‖^(N+1))] at hh
-    exact hh.trans (mul_le_mul_of_nonneg_right (le_max_left _ _) (by positivity))
-  let ρ := min δ (min (ε/2) (η / (2*(L*C))))
-  have hρ : 0 < ρ := lt_min hδ (lt_min (half_pos hε) (by positivity))
-  have hρδ : ρ ≤ δ := min_le_left _ _
-  have hρε : ρ < ε :=
-    ((min_le_right δ _).trans (min_le_left _ _)).trans_lt (by linarith)
-  have hρsmall : ρ ≤ η / (2*(L*C)) :=
-    (min_le_right δ _).trans (min_le_right _ _)
-  let A (v : Plane) (r : ℝ) (j : Fin (N+1)) := r^j.val * p j.val (fun _ => v)
-  have hlocal (v : Plane) (hv : ‖v‖ = 1) (r : ℝ) (hr : 0 ≤ r) (hρr : r ≤ ρ) :
-      (η / (2*L)) * r^N ≤ f (r • v) := by
-    have hrδ := hρr.trans hρδ
-    have hr1 := hrδ.trans hδ1.le
-    have hm := hmono v hv
-    have hpos (s : ℝ) (hs : s ∈ Icc 0 δ) : 0 ≤ f (s • v) := by
-      simpa [hf0] using hm.monotoneOn (show (0 : ℝ) ∈ Icc 0 δ from ⟨le_rfl, hδ.le⟩) hs hs.1
-    have hmul (i : Fin (N+1)) : 0 ≤ (t i)*r ∧ (t i)*r ≤ r := by
-      exact ⟨mul_nonneg (ht i).1 hr, mul_le_of_le_one_left hr (ht i).2⟩
-    have hsample (i : Fin (N+1)) : |∑ j, A v r j * t i ^ (j : ℕ)| ≤
-        f (r • v) + C * r^(N+1) := by
-      have hs := hmul i
-      have hsδ : (t i)*r ∈ Icc 0 δ := ⟨hs.1, hs.2.trans hrδ⟩
-      have hf := hm.monotoneOn hsδ (show r ∈ Icc 0 δ from ⟨hr, hrδ⟩) hs.2
-      have hn : ‖((t i)*r) • v‖ = (t i)*r := by
-        rw [norm_smul, Real.norm_eq_abs, abs_of_nonneg hs.1, hv, mul_one]
-      have herr := herror (((t i)*r) • v) (by rw [hn]; exact (hs.2.trans hρr).trans_lt hρε)
-      rw [hn] at herr
-      have eqsample :
-          (∑ j, A v r j * t i ^ (j : ℕ)) = p.partialSum (N+1) (((t i)*r) • v) := by
-        unfold FormalMultilinearSeries.partialSum
-        rw [← Fin.sum_univ_eq_sum_range]
-        apply Finset.sum_congr rfl
-        intro j _
-        rw [taylor_smul, mul_pow]
-        dsimp [A]
-        ring
-      have hb : C * ((t i)*r)^(N+1) ≤ C * r^(N+1) := by gcongr <;> first | exact hs.1 | exact hs.2
-      rw [eqsample, abs_le]
-      rw [abs_le] at herr
-      have hpt := hpos ((t i)*r) hsδ
-      constructor <;> linarith [herr.1, herr.2]
-    have hup := hrecover (A v r) _ (by positivity [hpos r ⟨hr, hrδ⟩]) hsample
-    let raw : Fin (N+1) → ℝ := fun j => p j.val (fun _ => v)
-    have hdown : η * r^N ≤ ‖A v r‖ := by
-      calc
-        _ ≤ ‖raw‖ * r^N := mul_le_mul_of_nonneg_right (hmin v hv) (by positivity)
-        _ = ‖(r^N : ℝ) • raw‖ := by
-          rw [norm_smul, Real.norm_of_nonneg (by positivity), mul_comm]
-        _ ≤ _ := by
-          apply (pi_norm_le_iff_of_nonneg (norm_nonneg _)).2
-          intro j
-          simp only [Pi.smul_apply, smul_eq_mul, Real.norm_eq_abs, abs_mul,
-            abs_of_nonneg (pow_nonneg hr _)]
-          calc
-            _ ≤ r^j.val * |raw j| := mul_le_mul_of_nonneg_right
-              (pow_le_pow_of_le_one hr hr1 (by omega)) (abs_nonneg _)
-            _ = ‖A v r j‖ := by rw [Real.norm_eq_abs]; simp [A, raw, abs_mul, abs_of_nonneg hr]
-            _ ≤ _ := norm_le_pi_norm (A v r) j
-    have hsmall : (2*(L*C))*r ≤ η := by
-      have := (le_div_iff₀ (by positivity : 0 < 2*(L*C))).1 (hρr.trans hρsmall)
-      linarith
-    have htiny : (L*C) * r^(N+1) ≤ (η/2)*r^N := by
-      rw [pow_succ]
-      calc
-        _ = ((L*C)*r) * r^N := by ring
-        _ ≤ _ := mul_le_mul_of_nonneg_right (by linarith) (by positivity)
-    rw [div_mul_eq_mul_div]
-    apply (div_le_iff₀ (show 0 < 2*L by positivity)).2
-    nlinarith [hdown.trans hup]
-  let c := (η / (2*L)) * ρ^N
-  have hc : 0 < c := by unfold c; positivity
-  refine ⟨c, hc, ?_⟩
+private lemma fixed_order {δ : ℝ} {f : E → ℝ} {p : Series} {N : ℕ}
+    (hδ : 0 < δ) (hδ1 : δ < 1) (hf : HasFPowerSeriesAt f p 0) (hz : f 0 = 0)
+    (hm : ∀ v : E, ‖v‖ = 1 → StrictMonoOn (fun r : ℝ => f (r • v)) (Set.Icc 0 δ))
+    (hN : 0 < N) (orders : ∀ u : E, ‖u‖ = 1 → ∃ k ≤ N, jet p k u ≠ 0) :
+    ∃ c : ℝ, 0 < c ∧ ∀ x : E, ‖x‖ ≤ δ → c * ‖x‖^N ≤ f x := by
+  obtain ⟨K,hK,samples⟩ := sample_estimate N
+  obtain ⟨m,hmpos,hgap⟩ := jet_gap p N orders
+  obtain ⟨L,hL,hTaylor⟩ := (hf.isBigO_sub_partialSum_pow (N+1)).exists_pos
+  obtain ⟨ε,hε,approx⟩ := Metric.eventually_nhds_iff.mp hTaylor.bound
+  -- Shrink every radius by the same factor. Monotonicity bounds all samples by f x.
+  let b := min 1 (min (ε/2) (m/(2*(K*L))))
+  have hb : 0 < b := by dsimp [b]; positivity
+  have hb1 : b ≤ 1 := min_le_left _ _
+  have hbe : b < ε := lt_of_le_of_lt ((min_le_right _ _).trans (min_le_left _ _)) (by linarith)
+  have hbm : b ≤ m/(2*(K*L)) := (min_le_right _ _).trans (min_le_right _ _)
+  refine ⟨(m/(2*K))*b^N, by positivity, ?_⟩
   intro x hx
-  let r := ‖x‖
-  by_cases hr0 : r = 0
-  · have hx0 : x = 0 := norm_eq_zero.mp hr0
-    subst x
-    rw [hf0]
-    simp only [norm_zero]
-    simp [zero_pow hN.ne']
-  have hr : 0 < r := lt_of_le_of_ne (norm_nonneg _) (fun h => hr0 h.symm)
-  let v := r⁻¹ • x
-  have hv : ‖v‖ = 1 := by
-    rw [norm_smul, Real.norm_eq_abs, abs_of_nonneg (inv_nonneg.mpr hr.le)]
-    exact inv_mul_cancel₀ hr.ne'
-  have hrv : r • v = x := by simp [v, smul_smul, mul_inv_cancel₀ hr.ne']
-  have hnorm_le : r^N ≤ 1 := pow_le_one₀ hr.le (hx.trans hδ1.le)
-  by_cases hl : r ≤ ρ
-  · have hb := hlocal v hv r hr.le hl
-    rw [hrv] at hb
-    have hρpow : ρ^N ≤ 1 := pow_le_one₀ hρ.le (hρδ.trans hδ1.le)
-    calc
-      _ ≤ (η / (2*L))*r^N := by
-        exact mul_le_mul_of_nonneg_right
-          (mul_le_of_le_one_right (by positivity) hρpow) (by positivity)
-      _ ≤ _ := hb
-  · have hb := hlocal v hv ρ hρ.le le_rfl
-    have hm := (hmono v hv).monotoneOn (show ρ ∈ Icc 0 δ from ⟨hρ.le, hρδ⟩)
-      (show r ∈ Icc 0 δ from ⟨hr.le, hx⟩) (le_of_not_ge hl)
-    rw [hrv] at hm
-    exact (mul_le_of_le_one_right hc.le hnorm_le).trans (hb.trans hm)
+  by_cases h0 : x = 0
+  · simp [h0,hz,zero_pow hN.ne']
+  have hxpos := norm_pos_iff.mpr h0
+  let u := ‖x‖⁻¹ • x
+  let r := b * ‖x‖
+  have hu : ‖u‖ = 1 := by simp [u,norm_smul,hxpos.ne']
+  have hux : ‖x‖ • u = x := by simp [u,smul_smul,hxpos.ne']
+  have hr : 0 ≤ r := mul_nonneg hb.le hxpos.le
+  have hrx : r ≤ ‖x‖ := mul_le_of_le_one_left hxpos.le hb1
+  have hrb : r ≤ b := mul_le_of_le_one_right hb.le (hx.trans hδ1.le)
+  have hr1 := hrb.trans hb1
+  have hs := samples (fun k => jet p k u) (f x + L*r^(N+1)) r hr hr1 (by
+    intro t ht
+    have htr : 0 ≤ t*r := mul_nonneg ht.1 hr
+    have htrr : t*r ≤ r := mul_le_of_le_one_left hr ht.2
+    have normtr : ‖(t*r) • u‖ = t*r := by rw [norm_smul,Real.norm_eq_abs,abs_of_nonneg htr,hu,mul_one]
+    have hrem := approx (y := (t*r) • u) (by
+      rw [dist_zero_right,normtr]; exact (htrr.trans hrb).trans_lt hbe)
+    have sum_eq : p.partialSum (N+1) ((t*r) • u) =
+        ∑ k ∈ range (N+1), jet p k u * (t*r)^k := by
+      apply sum_congr rfl
+      intro k _
+      exact (jet_scale p k (t*r) u).trans (mul_comm _ _)
+    simp only [zero_add,Real.norm_eq_abs,normtr,abs_of_nonneg (pow_nonneg htr _),sum_eq] at hrem
+    have htδ : t*r ∈ Set.Icc 0 δ := ⟨htr,(htrr.trans hrx).trans hx⟩
+    have hlow := (hm u hu).monotoneOn (show (0:ℝ) ∈ Set.Icc 0 δ from ⟨le_rfl,hδ.le⟩) htδ htr
+    have hhigh := (hm u hu).monotoneOn htδ (show ‖x‖ ∈ Set.Icc 0 δ from ⟨hxpos.le,hx⟩) (htrr.trans hrx)
+    simp only [zero_smul,hz] at hlow
+    simp only [hux] at hhigh
+    have hpow := mul_le_mul_of_nonneg_left (pow_le_pow_left₀ htr htrr (N+1)) hL.le
+    obtain ⟨hleft,hright⟩ := abs_le.mp hrem
+    apply abs_le.mpr
+    constructor <;> linarith)
+  have hsmall : K*L*r ≤ m/2 := by
+    have h := (le_div_iff₀ (show 0 < 2*(K*L) by positivity)).mp (hrb.trans hbm)
+    linarith
+  have hbound := RadialLowerBound.absorb_remainder hr hK hsmall
+    ((mul_le_mul_of_nonneg_right (hgap u hu) (pow_nonneg hr N)).trans hs)
+  simpa [r,mul_pow,mul_assoc] using hbound
 
-end MO470988
+end RadialProof
 
+open RadialProof in
 theorem OMA.solution : type_of% @OMA.S_mo_470988.main := by
-  intro δ f hδ hδ1 hanalytic hf0 hmono
-  have hp0 := hanalytic 0 (by simpa using hδ.le : (0 : OMA.S_mo_470988.Plane) ∈
-    Metric.closedBall 0 δ)
-  obtain ⟨p, hp⟩ := hp0
-  obtain ⟨N, hN, hfirst⟩ := MO470988.radial_dirs δ f hδ hf0 hmono p hp
-  obtain ⟨c, hc, hbound⟩ := MO470988.uniform_bound δ f hδ hδ1 hf0 hmono p N hp hN hfirst
-  exact ⟨⟨N, c, hN, hc, hbound⟩,
-    fun p' N' hp' hN' hfirst' => MO470988.uniform_bound δ f hδ hδ1 hf0 hmono p' N' hp' hN' hfirst'⟩
+  intro δ f hδ hδ1 ha hz hm
+  have hat : AnalyticAt ℝ f (0 : E) := ha 0 (by simp [hδ.le])
+  obtain ⟨p,hp⟩ := hat
+  obtain ⟨N,hN,orders⟩ := finite_order hδ hp hz hm
+  obtain ⟨c,hc,hall⟩ := fixed_order hδ hδ1 hp hz hm hN orders
+  exact ⟨⟨N,c,hN,hc,hall⟩,fun q M hq hM hs => fixed_order hδ hδ1 hq hz hm hM hs⟩
